@@ -29,6 +29,13 @@ export interface RoomState {
   turnDeadline: number | null;
   rematchVotes: string[];
   players: Player[];
+  spectators: Spectator[];
+}
+
+export interface Spectator {
+  clientId: string;
+  nickname: string;
+  supports: string | null;
 }
 
 export interface ChatMessage {
@@ -36,5 +43,6 @@ export interface ChatMessage {
   senderId?: string;
   text: string;
   type: "chat" | "emoji" | "system";
+  scope?: "all" | "team";
   ts: number;
 }

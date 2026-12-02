@@ -51,6 +51,9 @@ function publicState(room) {
     undoRequest: room.undoRequest,
     turnDeadline: room.turnDeadline,
     rematchVotes: [...room.rematchVotes],
+    spectators: room.spectators
+      .filter((x) => x.connected)
+      .map((x) => ({ clientId: x.clientId, nickname: x.nickname, supports: x.supports })),
     players: room.players.map((p) => ({
       clientId: p.clientId,
       nickname: p.nickname,
@@ -127,11 +130,27 @@ function startGame(room) {
 }
 
 const playerOf = (room, clientId) => room.players.find((p) => p.clientId === clientId);
+const spectatorOf = (room, clientId) => room.spectators.find((s) => s.clientId === clientId);
+const MAX_SPECTATORS = 20;
+
+// 팀 채팅 방: 선수 + 그 선수를 응원하는 관전자
+const teamRoomName = (room, key) => `${room.id}:t:${key}`;
+const teamKeyOf = (room, clientId) =>
+  playerOf(room, clientId) ? clientId : spectatorOf(room, clientId)?.supports ?? null;
+
+function syncTeam(room, member) {
+  const sock = member.socketId && io.sockets.sockets.get(member.socketId);
+  if (!sock) return;
+  [...sock.rooms].filter((r) => r.startsWith(`${room.id}:t:`)).forEach((r) => sock.leave(r));
+  const key = teamKeyOf(room, member.clientId);
+  if (key && member.connected) sock.join(teamRoomName(room, key));
+}
+const syncAllTeams = (room) => [...room.players, ...room.spectators].forEach((m) => syncTeam(room, m));
 
 function scheduleCleanup(room) {
   if (room.cleanup) clearTimeout(room.cleanup);
   room.cleanup = null;
-  if (room.players.some((p) => p.connected)) return;
+  if ([...room.players, ...room.spectators].some((m) => m.connected)) return;
   room.cleanup = setTimeout(() => {
     clearTimer(room);
     rooms.delete(room.id);
@@ -149,6 +168,7 @@ io.on("connection", (socket) => {
     player.connected = true;
     ctx = { roomId: room.id, clientId: player.clientId };
     socket.join(room.id);
+    syncTeam(room, player);
     scheduleCleanup(room);
   }
 
@@ -170,6 +190,7 @@ io.on("connection", (socket) => {
       undoRequest: null,
       rematchVotes: new Set(),
       players: [],
+      spectators: [],
       timer: null,
       turnDeadline: null,
       cleanup: null,
@@ -185,18 +206,34 @@ io.on("connection", (socket) => {
   socket.on("join_room", ({ roomId, nickname, clientId } = {}, ack) => {
     const room = rooms.get(String(roomId ?? "").toUpperCase().trim());
     if (!room || !clientId) return ack?.({ error: "존재하지 않는 방이에요. 코드를 확인해 주세요." });
-    let player = playerOf(room, clientId);
-    if (player) {
-      attach(room, player); // 재접속
-      system(room, `${player.nickname}님이 다시 돌아왔어요.`);
+    let member = playerOf(room, clientId) ?? spectatorOf(room, clientId);
+    if (member) {
+      attach(room, member); // 재접속
+      if (playerOf(room, clientId)) system(room, `${member.nickname}님이 다시 돌아왔어요.`);
+    } else if (room.players.length < 2) {
+      const color = room.players.some((p) => p.color === 1) ? 2 : 1;
+      member = { clientId, nickname: cleanNick(nickname), color, connected: true };
+      room.players.push(member);
+      attach(room, member);
+      system(room, `${member.nickname}님이 입장했어요.`);
     } else {
-      if (room.players.length >= 2) return ack?.({ error: "이미 가득 찬 방이에요." });
-      player = { clientId, nickname: cleanNick(nickname), color: 2, connected: true };
-      room.players.push(player);
-      attach(room, player);
-      system(room, `${player.nickname}님이 입장했어요.`);
+      if (room.spectators.filter((s) => s.connected).length >= MAX_SPECTATORS)
+        return ack?.({ error: "관전자 자리가 가득 찼어요." });
+      member = { clientId, nickname: cleanNick(nickname), supports: null, connected: true };
+      room.spectators.push(member);
+      attach(room, member);
+      system(room, `${member.nickname}님이 관전자로 입장했어요. 👀`);
     }
-    ack?.({ ok: true, roomId: room.id });
+    ack?.({ ok: true, roomId: room.id, role: playerOf(room, clientId) ? "player" : "spectator" });
+    broadcast(room);
+  });
+
+  socket.on("set_support", ({ target } = {}) => {
+    const room = getRoom();
+    const s = room && ctx ? spectatorOf(room, ctx.clientId) : null;
+    if (!s) return;
+    s.supports = target && playerOf(room, target) ? target : null;
+    syncTeam(room, s);
     broadcast(room);
   });
 
@@ -278,45 +315,68 @@ io.on("connection", (socket) => {
     broadcast(room);
   });
 
-  socket.on("send_message", ({ text, type } = {}) => {
+  socket.on("send_message", ({ text, type, scope } = {}) => {
     const room = getRoom();
-    const p = me(room);
-    if (!room || !p) return;
+    const m = room && ctx ? playerOf(room, ctx.clientId) ?? spectatorOf(room, ctx.clientId) : null;
+    if (!room || !m) return;
     const t = String(text ?? "").slice(0, 200);
     if (!t.trim()) return;
-    io.to(room.id).emit("message", {
-      sender: p.nickname,
-      senderId: p.clientId,
+    const isTeam = scope === "team";
+    const key = isTeam ? teamKeyOf(room, m.clientId) : null;
+    if (isTeam && !key) return; // 응원 대상을 고르지 않은 관전자는 팀 채팅 불가
+    const payload = {
+      sender: m.nickname,
+      senderId: m.clientId,
       text: t,
       type: type === "emoji" ? "emoji" : "chat",
+      scope: isTeam ? "team" : "all",
       ts: Date.now(),
-    });
+    };
+    io.to(isTeam ? teamRoomName(room, key) : room.id).emit("message", payload);
   });
 
   socket.on("leave_room", () => {
     const room = getRoom();
-    const p = me(room);
-    if (!room || !p) return;
-    socket.leave(room.id);
-    p.connected = false;
-    p.socketId = null;
-    if (room.status === "waiting") {
-      room.players = room.players.filter((x) => x !== p);
-      if (room.hostId === p.clientId && room.players[0]) {
-        room.hostId = room.players[0].clientId;
-        room.players[0].color = 1;
-      }
-    } else if (room.status === "playing") {
-      room.status = "finished";
-      room.winner = p.color === 1 ? 2 : 1;
-      room.winReason = "left";
-      clearTimer(room);
-    }
-    system(room, `${p.nickname}님이 방을 나갔어요.`);
+    if (!room || !ctx) return;
+    const cid = ctx.clientId;
+    const p = playerOf(room, cid);
+    const sp = spectatorOf(room, cid);
+    if (!p && !sp) return;
+    const name = (p ?? sp).nickname;
+    [...socket.rooms].filter((r) => r === room.id || r.startsWith(`${room.id}:t:`)).forEach((r) => socket.leave(r));
     ctx = null;
+
+    if (sp) {
+      room.spectators = room.spectators.filter((x) => x !== sp);
+    } else {
+      if (room.status === "playing") {
+        room.status = "finished";
+        room.winner = p.color === 1 ? 2 : 1;
+        room.winReason = "left";
+        room.winningLine = null;
+        clearTimer(room);
+      }
+      room.undoRequest = null;
+      room.rematchVotes = new Set();
+      room.players = room.players.filter((x) => x !== p);
+      room.spectators.forEach((x) => { if (x.supports === cid) x.supports = null; });
+      // 빈 자리는 가장 먼저 들어온 관전자가 이어받음
+      const next = room.spectators.find((x) => x.connected);
+      if (next) {
+        room.spectators = room.spectators.filter((x) => x !== next);
+        const color = room.players.some((x) => x.color === 1) ? 2 : 1;
+        room.players.push({ clientId: next.clientId, nickname: next.nickname, color, connected: true, socketId: next.socketId });
+        system(room, `${next.nickname}님이 빈 자리를 이어받아 선수가 됐어요!`);
+      }
+      if (!room.players.some((x) => x.clientId === room.hostId)) room.hostId = room.players[0]?.clientId ?? null;
+      if (room.status === "waiting") room.players.forEach((x, i) => (x.color = i === 0 ? 1 : 2));
+    }
+    system(room, `${name}님이 방을 나갔어요.`);
+    syncAllTeams(room);
     broadcast(room);
-    if (!room.players.length) {
+    if (![...room.players, ...room.spectators].some((m) => m.connected)) {
       clearTimer(room);
+      if (room.cleanup) clearTimeout(room.cleanup);
       rooms.delete(room.id);
     } else {
       scheduleCleanup(room);
@@ -325,10 +385,10 @@ io.on("connection", (socket) => {
 
   socket.on("disconnect", () => {
     const room = getRoom();
-    const p = me(room);
-    if (!room || !p || p.socketId !== socket.id) return;
-    p.connected = false;
-    system(room, `${p.nickname}님의 연결이 끊겼어요. 재접속을 기다려요…`);
+    const m = room && ctx ? playerOf(room, ctx.clientId) ?? spectatorOf(room, ctx.clientId) : null;
+    if (!room || !m || m.socketId !== socket.id) return;
+    m.connected = false;
+    if (playerOf(room, m.clientId)) system(room, `${m.nickname}님의 연결이 끊겼어요. 재접속을 기다려요…`);
     broadcast(room);
     scheduleCleanup(room);
   });

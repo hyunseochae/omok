@@ -36,9 +36,13 @@ export default function App() {
       if (p && r.moves.length > p.moves.length) sfx.place();
       if (p && p.status !== "finished" && r.status === "finished") {
         const mine = r.players.find((x) => x.clientId === clientId)?.color;
-        if (r.winner && r.winner === mine) sfx.win();
-        else if (r.winner) sfx.lose();
+        if (mine && r.winner === mine) sfx.win();
+        else if (mine && r.winner) sfx.lose();
       }
+      // 응원 대상/팀이 바뀌면 이전 팀 채팅은 비움
+      const teamKey = (s: RoomState | null) =>
+        !s ? null : s.players.some((x) => x.clientId === clientId) ? clientId : s.spectators.find((x) => x.clientId === clientId)?.supports ?? null;
+      if (teamKey(p) !== teamKey(r)) setMessages((ms) => ms.filter((m) => m.scope !== "team"));
       prev.current = r;
       setRoom(r);
     });

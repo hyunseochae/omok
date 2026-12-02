@@ -31,6 +31,12 @@ export default function Room({ room, messages, myId, onLeave }: {
   const me = room.players.find((p) => p.clientId === myId);
   const opp = room.players.find((p) => p.clientId !== myId);
   const myColor = me?.color ?? null;
+  const isSpectator = !me;
+  const spec = room.spectators.find((x) => x.clientId === myId);
+  const [p1, p2] = room.players; // 흑/백이 아니라 입장 순서 (선수 카드 표시용)
+  const supporters = (id: string) => room.spectators.filter((x) => x.supports === id);
+  const neutral = room.spectators.filter((x) => !x.supports);
+  const supportTarget = spec?.supports ? room.players.find((x) => x.clientId === spec.supports) : undefined;
   const myTurn = room.status === "playing" && myColor === room.turn;
   const link = `${location.origin}/?room=${room.roomId}`;
 
@@ -45,14 +51,19 @@ export default function Room({ room, messages, myId, onLeave }: {
   };
 
   const undoMine = room.undoRequest?.by === myId;
-  const undoForMe = room.undoRequest && !undoMine;
+  const undoForMe = !!me && room.undoRequest && !undoMine;
   const iVoted = room.rematchVotes.includes(myId);
 
   let banner = "";
-  if (room.status === "playing") banner = myTurn ? "내 차례예요!" : `${opp?.nickname ?? "상대"}님 차례`;
+  if (room.status === "playing") {
+    const cur = room.players.find((x) => x.color === room.turn);
+    banner = isSpectator ? `${cur?.nickname ?? ""}님 차례` : myTurn ? "내 차례예요!" : `${opp?.nickname ?? "상대"}님 차례`;
+  }
   if (room.status === "finished") {
     if (room.winner === 0) banner = "무승부!";
-    else {
+    else if (isSpectator) {
+      banner = `🏆 ${room.players.find((x) => x.color === room.winner)?.nickname ?? ""}님 승리!`;
+    } else {
       const reason = room.winReason === "resign" ? " (상대 기권)" : room.winReason === "left" ? " (상대 퇴장)" : "";
       banner = room.winner === myColor ? `🎉 승리!${reason}` : `😢 패배...${reason}`;
     }
@@ -79,7 +90,7 @@ export default function Room({ room, messages, myId, onLeave }: {
         <div>
           {/* 플레이어 바 */}
           <div className="mb-2 grid grid-cols-2 gap-2 text-sm">
-            {[opp, me].map((p, i) => (
+            {(isSpectator ? [p1, p2] : [opp, me]).map((p, i) => (
               <div key={i} className={`card p-3 ${p && room.status === "playing" && room.turn === p.color ? "ring-2 ring-amber-600" : ""}`}>
                 {p ? (
                   <>
@@ -87,6 +98,11 @@ export default function Room({ room, messages, myId, onLeave }: {
                     <div className="text-xs text-amber-900/70">
                       {room.status === "waiting" ? "" : colorName(p.color)} {!p.connected && "· 연결 끊김"}
                     </div>
+                    {supporters(p.clientId).length > 0 && (
+                      <div className="mt-1 text-[11px] leading-tight text-amber-800/80">
+                        📣 {supporters(p.clientId).map((x) => x.nickname).join(", ")}
+                      </div>
+                    )}
                   </>
                 ) : (
                   <div className="text-amber-900/50">친구를 기다리는 중…</div>
@@ -95,6 +111,32 @@ export default function Room({ room, messages, myId, onLeave }: {
             ))}
           </div>
 
+          {isSpectator && p1 && p2 && (
+            <div className="card mb-2 space-y-2 p-3 text-sm">
+              <div className="font-bold">
+                👀 {p1.nickname} : {p2.nickname} 대전중입니다. 응원할 사람을 선택하세요
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {[p1, p2].map((p) => (
+                  <button key={p.clientId}
+                    className={spec?.supports === p.clientId ? "btn-primary px-3 py-1" : "btn-ghost px-3 py-1"}
+                    onClick={() => socket.emit("set_support", { target: p.clientId })}>
+                    {p.nickname}
+                  </button>
+                ))}
+                <button className={!spec?.supports ? "btn-primary px-3 py-1" : "btn-ghost px-3 py-1"}
+                  onClick={() => socket.emit("set_support", { target: null })}>
+                  선택 안함
+                </button>
+              </div>
+            </div>
+          )}
+          {room.spectators.length > 0 && (
+            <div className="mb-2 px-1 text-[11px] leading-tight text-amber-900/70">
+              👀 관전 {room.spectators.length}명
+              {neutral.length > 0 && <> · 응원 없음: {neutral.map((x) => x.nickname).join(", ")}</>}
+            </div>
+          )}
           {room.status === "waiting" ? (
             <div className="card space-y-3 text-center">
               <h2 className="text-lg font-bold">대기실</h2>
@@ -130,7 +172,7 @@ export default function Room({ room, messages, myId, onLeave }: {
                 onPlace={(x, y) => socket.emit("place_stone", { x, y })}
               />
               <div className="mt-3 flex flex-wrap gap-2">
-                {room.status === "playing" && (
+                {room.status === "playing" && !isSpectator && (
                   <>
                     <button className="btn-ghost" disabled={!!room.undoRequest || !room.moves.some((m) => m.color === myColor)}
                       onClick={() => socket.emit("request_undo")}>
@@ -141,7 +183,7 @@ export default function Room({ room, messages, myId, onLeave }: {
                     </button>
                   </>
                 )}
-                {room.status === "finished" && (
+                {room.status === "finished" && !isSpectator && (
                   <button className="btn-primary" disabled={iVoted || room.players.length < 2}
                     onClick={() => socket.emit("rematch")}>
                     {iVoted ? "상대 수락 대기 중…" : "다시 하기 (흑/백 교대)"}
@@ -152,7 +194,16 @@ export default function Room({ room, messages, myId, onLeave }: {
           )}
         </div>
 
-        <Chat messages={messages} myId={myId} />
+        <Chat
+          messages={messages}
+          myId={myId}
+          teamTitle={
+            isSpectator
+              ? supportTarget ? `📣 ${supportTarget.nickname} 팀 채팅 (응원단끼리)` : "📣 팀 채팅"
+              : "📣 내 팀 채팅 (나 + 응원단)"
+          }
+          teamDisabled={isSpectator && !supportTarget ? "응원할 사람을 선택하면 팀 채팅을 쓸 수 있어요." : undefined}
+        />
       </div>
 
       {undoMine && (
