@@ -1,0 +1,19 @@
+@import "tailwindcss";
+
+body {
+  margin: 0;
+  background: #f5ecdc;
+  color: #3b2a1a;
+  font-family: "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.btn-primary {
+  @apply rounded-xl bg-amber-700 px-4 py-2 font-semibold text-white shadow-sm transition hover:bg-amber-800 active:scale-95 disabled:opacity-40 disabled:active:scale-100;
+}
+.btn-ghost {
+  @apply rounded-xl bg-white/70 px-4 py-2 font-semibold text-amber-900 shadow-sm transition hover:bg-white active:scale-95 disabled:opacity-40 disabled:active:scale-100;
+}
+.card {
+  @apply rounded-2xl bg-white/80 p-5 shadow-md;
+}

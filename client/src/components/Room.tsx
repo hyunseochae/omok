@@ -1,0 +1,176 @@
+import { useEffect, useState } from "react";
+import Board from "./Board";
+import Chat from "./Chat";
+import { muted, setMuted, socket } from "../lib";
+import type { ChatMessage, RoomState } from "../types";
+
+const colorName = (c: number) => (c === 1 ? "흑돌 ⚫" : "백돌 ⚪");
+
+function useCountdown(deadline: number | null) {
+  const [left, setLeft] = useState<number | null>(null);
+  useEffect(() => {
+    if (!deadline) return setLeft(null);
+    const tick = () => setLeft(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)));
+    tick();
+    const t = setInterval(tick, 250);
+    return () => clearInterval(t);
+  }, [deadline]);
+  return left;
+}
+
+export default function Room({ room, messages, myId, onLeave }: {
+  room: RoomState;
+  messages: ChatMessage[];
+  myId: string;
+  onLeave: () => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  const [mute, setMute] = useState(muted);
+  const left = useCountdown(room.turnDeadline);
+
+  const me = room.players.find((p) => p.clientId === myId);
+  const opp = room.players.find((p) => p.clientId !== myId);
+  const myColor = me?.color ?? null;
+  const myTurn = room.status === "playing" && myColor === room.turn;
+  const link = `${location.origin}/?room=${room.roomId}`;
+
+  const copy = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      window.prompt("복사해서 친구에게 보내주세요", text);
+    }
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
+  };
+
+  const undoMine = room.undoRequest?.by === myId;
+  const undoForMe = room.undoRequest && !undoMine;
+  const iVoted = room.rematchVotes.includes(myId);
+
+  let banner = "";
+  if (room.status === "playing") banner = myTurn ? "내 차례예요!" : `${opp?.nickname ?? "상대"}님 차례`;
+  if (room.status === "finished") {
+    if (room.winner === 0) banner = "무승부!";
+    else {
+      const reason = room.winReason === "resign" ? " (상대 기권)" : room.winReason === "left" ? " (상대 퇴장)" : "";
+      banner = room.winner === myColor ? `🎉 승리!${reason}` : `😢 패배...${reason}`;
+    }
+  }
+
+  return (
+    <div className="mx-auto max-w-5xl p-3 sm:p-6">
+      <header className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <h1 className="text-xl font-extrabold">오목한판</h1>
+          <span className="rounded-lg bg-amber-200 px-2 py-1 text-sm font-bold tracking-widest">{room.roomId}</span>
+        </div>
+        <div className="flex gap-2">
+          <button className="btn-ghost px-3 py-1 text-sm" onClick={() => { setMuted(!mute); setMute(!mute); }}>
+            {mute ? "🔇" : "🔊"}
+          </button>
+          <button className="btn-ghost px-3 py-1 text-sm" onClick={() => { socket.emit("leave_room"); onLeave(); }}>
+            나가기
+          </button>
+        </div>
+      </header>
+
+      <div className="grid gap-4 lg:grid-cols-[1fr_20rem]">
+        <div>
+          {/* 플레이어 바 */}
+          <div className="mb-2 grid grid-cols-2 gap-2 text-sm">
+            {[opp, me].map((p, i) => (
+              <div key={i} className={`card p-3 ${p && room.status === "playing" && room.turn === p.color ? "ring-2 ring-amber-600" : ""}`}>
+                {p ? (
+                  <>
+                    <div className="font-bold">{p.nickname}{p.clientId === myId && " (나)"}{p.isHost && " 👑"}</div>
+                    <div className="text-xs text-amber-900/70">
+                      {room.status === "waiting" ? "" : colorName(p.color)} {!p.connected && "· 연결 끊김"}
+                    </div>
+                  </>
+                ) : (
+                  <div className="text-amber-900/50">친구를 기다리는 중…</div>
+                )}
+              </div>
+            ))}
+          </div>
+
+          {room.status === "waiting" ? (
+            <div className="card space-y-3 text-center">
+              <h2 className="text-lg font-bold">대기실</h2>
+              <p className="text-sm">친구에게 초대 링크를 보내세요!</p>
+              <div className="break-all rounded-lg bg-amber-50 p-2 text-sm">{link}</div>
+              <div className="flex justify-center gap-2">
+                <button className="btn-primary" onClick={() => copy(link)}>{copied ? "복사됨 ✓" : "초대 링크 복사"}</button>
+                <button className="btn-ghost" onClick={() => copy(room.roomId)}>코드 복사</button>
+              </div>
+              {me?.isHost ? (
+                <button className="btn-primary w-full" disabled={room.players.length < 2}
+                  onClick={() => socket.emit("start_game")}>
+                  {room.players.length < 2 ? "친구가 들어오면 시작할 수 있어요" : "게임 시작"}
+                </button>
+              ) : (
+                <p className="text-sm text-amber-900/70">방장이 시작하기를 기다리는 중…</p>
+              )}
+            </div>
+          ) : (
+            <>
+              <div className="mb-2 flex items-center justify-between rounded-xl bg-white/70 px-4 py-2 font-bold">
+                <span>{banner}</span>
+                {room.status === "playing" && left !== null && (
+                  <span className={left <= 10 ? "text-red-600" : ""}>⏱ {left}s</span>
+                )}
+              </div>
+              <Board
+                board={room.board}
+                lastMove={room.moves[room.moves.length - 1]}
+                winningLine={room.winningLine}
+                canPlay={myTurn}
+                myColor={myColor}
+                onPlace={(x, y) => socket.emit("place_stone", { x, y })}
+              />
+              <div className="mt-3 flex flex-wrap gap-2">
+                {room.status === "playing" && (
+                  <>
+                    <button className="btn-ghost" disabled={!!room.undoRequest || !room.moves.some((m) => m.color === myColor)}
+                      onClick={() => socket.emit("request_undo")}>
+                      무르기 요청
+                    </button>
+                    <button className="btn-ghost" onClick={() => confirm("정말 기권할까요?") && socket.emit("resign")}>
+                      기권
+                    </button>
+                  </>
+                )}
+                {room.status === "finished" && (
+                  <button className="btn-primary" disabled={iVoted || room.players.length < 2}
+                    onClick={() => socket.emit("rematch")}>
+                    {iVoted ? "상대 수락 대기 중…" : "다시 하기 (흑/백 교대)"}
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+
+        <Chat messages={messages} myId={myId} />
+      </div>
+
+      {undoMine && (
+        <div className="fixed inset-x-0 bottom-4 mx-auto w-fit rounded-xl bg-stone-800 px-4 py-2 text-sm text-white shadow-lg">
+          무르기 요청을 보냈어요. 상대의 응답을 기다리는 중…
+        </div>
+      )}
+      {undoForMe && (
+        <div className="fixed inset-0 z-10 flex items-center justify-center bg-black/40 p-4">
+          <div className="card w-full max-w-xs space-y-3 text-center">
+            <p className="font-bold">{opp?.nickname}님이 무르기를 요청했어요.</p>
+            <div className="flex gap-2">
+              <button className="btn-primary flex-1" onClick={() => socket.emit("respond_undo", { accepted: true })}>수락</button>
+              <button className="btn-ghost flex-1" onClick={() => socket.emit("respond_undo", { accepted: false })}>거절</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
