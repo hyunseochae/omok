@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import Board from "./Board";
 import Chat from "./Chat";
-import { muted, setMuted, socket } from "../lib";
+import { muted, REACTIONS, setMuted, socket } from "../lib";
 import Reactions from "./Reactions";
 import type { ChatMessage, Hint, RoomState } from "../types";
 
@@ -136,13 +136,13 @@ export default function Room({ room, messages, hints, myId, onLeave }: {
                   선택 안함
                 </button>
               </div>
-              <div className="flex items-center gap-2">
-                {["👍", "👎"].map((e) => (
-                  <button key={e} className="btn-ghost px-3 py-1 text-xl" onClick={() => socket.emit("react", { emoji: e })}>
+              <div className="flex flex-wrap items-center gap-2">
+                {REACTIONS.map((e) => (
+                  <button key={e} className="btn-ghost px-2 py-1 text-xl" onClick={() => socket.emit("react", { emoji: e })}>
                     {e}
                   </button>
                 ))}
-                <span className="text-xs text-amber-900/70">
+                <span className="w-full text-xs text-amber-900/70">
                   {room.status !== "playing"
                     ? "눌러서 이모티콘을 쏟아부어요!"
                     : canSuggest
@@ -180,9 +180,14 @@ export default function Room({ room, messages, hints, myId, onLeave }: {
             <>
               <div className="mb-2 flex items-center justify-between rounded-xl bg-white/70 px-4 py-2 font-bold">
                 <span>{banner}</span>
-                {room.status === "playing" && left !== null && (
-                  <span className={left <= 10 ? "text-red-600" : ""}>⏱ {left}s</span>
-                )}
+                <span className="flex items-center gap-3 text-sm">
+                  <span className="text-amber-900/80">
+                    {room.status === "finished" ? `총 ${room.moves.length}수` : `${room.moves.length}수째`}
+                  </span>
+                  {room.status === "playing" && left !== null && (
+                    <span className={left <= 10 ? "text-red-600" : ""}>⏱ {left}s</span>
+                  )}
+                </span>
               </div>
               <Board
                 board={room.board}

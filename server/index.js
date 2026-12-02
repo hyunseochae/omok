@@ -148,6 +148,7 @@ function startGame(room) {
 const playerOf = (room, clientId) => room.players.find((p) => p.clientId === clientId);
 const spectatorOf = (room, clientId) => room.spectators.find((s) => s.clientId === clientId);
 const MAX_SPECTATORS = 20;
+const REACTIONS = ["👍", "👎", "👏", "🔥", "😂", "😱", "😭", "❤️", "🎉", "🤯", "🥱", "💩"];
 
 // 팀 채팅 방: 선수 + 그 선수를 응원하는 관전자
 const teamRoomName = (room, key) => `${room.id}:t:${key}`;
@@ -364,7 +365,7 @@ io.on("connection", (socket) => {
   socket.on("react", ({ emoji } = {}) => {
     const room = getRoom();
     const s = room && ctx ? spectatorOf(room, ctx.clientId) : null;
-    if (!room || !s || !["👍", "👎"].includes(emoji)) return;
+    if (!room || !s || !REACTIONS.includes(emoji)) return;
     const now = Date.now();
     if (now - (s.lastReact ?? 0) < 250) return;
     s.lastReact = now;

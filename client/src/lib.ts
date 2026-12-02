@@ -3,6 +3,8 @@ import { io } from "socket.io-client";
 // 배포 시 현재 접속한 도메인으로 자동 연결
 export const socket = io();
 
+export const REACTIONS = ["👍", "👎", "👏", "🔥", "😂", "😱", "😭", "❤️", "🎉", "🤯", "🥱", "💩"];
+
 export function getClientId(): string {
   let id = localStorage.getItem("omok.clientId");
   if (!id) {
