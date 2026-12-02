@@ -6,6 +6,15 @@ export interface Player {
   color: Color;
   connected: boolean;
   isHost: boolean;
+  acceptHints: boolean;
+}
+
+/** 관전자가 추천한 수 */
+export interface Hint {
+  x: number;
+  y: number;
+  senderId: string;
+  nickname: string;
 }
 
 export interface Move {

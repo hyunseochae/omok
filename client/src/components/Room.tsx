@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import Board from "./Board";
 import Chat from "./Chat";
 import { muted, setMuted, socket } from "../lib";
-import type { ChatMessage, RoomState } from "../types";
+import Reactions from "./Reactions";
+import type { ChatMessage, Hint, RoomState } from "../types";
 
 const colorName = (c: number) => (c === 1 ? "흑돌 ⚫" : "백돌 ⚪");
 
@@ -18,9 +19,10 @@ function useCountdown(deadline: number | null) {
   return left;
 }
 
-export default function Room({ room, messages, myId, onLeave }: {
+export default function Room({ room, messages, hints, myId, onLeave }: {
   room: RoomState;
   messages: ChatMessage[];
+  hints: Hint[];
   myId: string;
   onLeave: () => void;
 }) {
@@ -37,6 +39,8 @@ export default function Room({ room, messages, myId, onLeave }: {
   const supporters = (id: string) => room.spectators.filter((x) => x.supports === id);
   const neutral = room.spectators.filter((x) => !x.supports);
   const supportTarget = spec?.supports ? room.players.find((x) => x.clientId === spec.supports) : undefined;
+  const turnPlayer = room.players.find((x) => x.color === room.turn);
+  const canSuggest = isSpectator && room.status === "playing" && !!turnPlayer?.acceptHints;
   const myTurn = room.status === "playing" && myColor === room.turn;
   const link = `${location.origin}/?room=${room.roomId}`;
 
@@ -98,6 +102,9 @@ export default function Room({ room, messages, myId, onLeave }: {
                     <div className="text-xs text-amber-900/70">
                       {room.status === "waiting" ? "" : colorName(p.color)} {!p.connected && "· 연결 끊김"}
                     </div>
+                    <div className="text-[11px] text-amber-800/80">
+                      {p.acceptHints ? "💡 관전자 추천 받는 중" : "🚫 추천 안 받음"}
+                    </div>
                     {supporters(p.clientId).length > 0 && (
                       <div className="mt-1 text-[11px] leading-tight text-amber-800/80">
                         📣 {supporters(p.clientId).map((x) => x.nickname).join(", ")}
@@ -128,6 +135,20 @@ export default function Room({ room, messages, myId, onLeave }: {
                   onClick={() => socket.emit("set_support", { target: null })}>
                   선택 안함
                 </button>
+              </div>
+              <div className="flex items-center gap-2">
+                {["👍", "👎"].map((e) => (
+                  <button key={e} className="btn-ghost px-3 py-1 text-xl" onClick={() => socket.emit("react", { emoji: e })}>
+                    {e}
+                  </button>
+                ))}
+                <span className="text-xs text-amber-900/70">
+                  {room.status !== "playing"
+                    ? "눌러서 이모티콘을 쏟아부어요!"
+                    : canSuggest
+                      ? `💡 판 위의 빈 칸을 눌러 ${turnPlayer?.nickname}님에게 수를 추천해 보세요 (한 번 더 누르면 취소)`
+                      : `🚫 ${turnPlayer?.nickname}님은 추천을 받지 않아요`}
+                </span>
               </div>
             </div>
           )}
@@ -170,7 +191,25 @@ export default function Room({ room, messages, myId, onLeave }: {
                 canPlay={myTurn}
                 myColor={myColor}
                 onPlace={(x, y) => socket.emit("place_stone", { x, y })}
+                hints={hints}
+                hintColor={room.turn}
+                suggest={canSuggest}
+                myId={myId}
+                onSuggest={(x, y) => socket.emit("suggest_move", { x, y })}
               />
+              {me && (
+                <label className="mt-3 flex cursor-pointer items-center gap-3 rounded-xl bg-white/70 px-4 py-2 text-sm font-semibold">
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    className="peer sr-only"
+                    checked={me.acceptHints}
+                    onChange={(e) => socket.emit("set_hints", { enabled: e.target.checked })}
+                  />
+                  <span className="relative h-6 w-11 rounded-full bg-stone-300 transition peer-checked:bg-amber-600 after:absolute after:left-0.5 after:top-0.5 after:h-5 after:w-5 after:rounded-full after:bg-white after:transition peer-checked:after:translate-x-5" />
+                  💡 관전자 추천 받기 {me.acceptHints ? "(켜짐)" : "(꺼짐)"}
+                </label>
+              )}
               <div className="mt-3 flex flex-wrap gap-2">
                 {room.status === "playing" && !isSpectator && (
                   <>
@@ -206,6 +245,7 @@ export default function Room({ room, messages, myId, onLeave }: {
         />
       </div>
 
+      <Reactions />
       {undoMine && (
         <div className="fixed inset-x-0 bottom-4 mx-auto w-fit rounded-xl bg-stone-800 px-4 py-2 text-sm text-white shadow-lg">
           무르기 요청을 보냈어요. 상대의 응답을 기다리는 중…

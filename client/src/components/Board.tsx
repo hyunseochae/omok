@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import type { Color, Move } from "../types";
+import type { Color, Hint, Move } from "../types";
 
 const N = 15;
 const CELL = 40;
@@ -16,9 +16,15 @@ interface Props {
   canPlay: boolean;
   myColor: Color | null;
   onPlace: (x: number, y: number) => void;
+  /** 관전자 추천 */
+  hints?: Hint[];
+  hintColor?: Color; // 추천 돌 색 = 지금 둘 차례인 색
+  suggest?: boolean; // 관전자가 칸을 눌러 추천할 수 있는지
+  myId?: string;
+  onSuggest?: (x: number, y: number) => void;
 }
 
-export default function Board({ board, lastMove, winningLine, canPlay, myColor, onPlace }: Props) {
+export default function Board({ board, lastMove, winningLine, canPlay, myColor, onPlace, hints = [], hintColor = 1, suggest = false, myId, onSuggest }: Props) {
   const svgRef = useRef<SVGSVGElement>(null);
   const [hover, setHover] = useState<[number, number] | null>(null);
   const [pending, setPending] = useState<[number, number] | null>(null); // 터치용 미리보기
@@ -38,6 +44,11 @@ export default function Board({ board, lastMove, winningLine, canPlay, myColor, 
   };
 
   const onClick = (e: React.PointerEvent) => {
+    if (suggest) {
+      const c = toCell(e);
+      if (c && !board[c[1]][c[0]]) onSuggest?.(c[0], c[1]);
+      return;
+    }
     if (!canPlay) return;
     const c = toCell(e);
     if (!c || board[c[1]][c[0]]) return;
@@ -53,7 +64,17 @@ export default function Board({ board, lastMove, winningLine, canPlay, myColor, 
     }
   };
 
-  const ghost = canPlay ? pending ?? hover : null;
+  const ghost = canPlay ? pending ?? hover : suggest ? hover : null;
+
+  // 같은 칸에 여러 명이 추천하면 이름을 합쳐서 표시
+  const hintCells = new Map<string, { x: number; y: number; names: string[]; mine: boolean }>();
+  for (const h of hints) {
+    const k = `${h.x},${h.y}`;
+    const cur = hintCells.get(k) ?? { x: h.x, y: h.y, names: [], mine: false };
+    cur.names.push(h.nickname);
+    if (h.senderId === myId) cur.mine = true;
+    hintCells.set(k, cur);
+  }
   const win = new Set((winningLine ?? []).map(([x, y]) => `${x},${y}`));
   const px = (i: number) => PAD + i * CELL;
 
@@ -65,7 +86,7 @@ export default function Board({ board, lastMove, winningLine, canPlay, myColor, 
         ref={svgRef}
         viewBox={`0 0 ${SIZE_PX} ${SIZE_PX}`}
         className="w-full touch-none select-none rounded-xl shadow-lg"
-        style={{ background: "#e0b567", cursor: canPlay ? "pointer" : "default" }}
+        style={{ background: "#e0b567", cursor: canPlay || suggest ? "pointer" : "default" }}
         onPointerMove={onMove}
         onPointerLeave={() => setHover(null)}
         onPointerUp={onClick}
@@ -110,6 +131,32 @@ export default function Board({ board, lastMove, winningLine, canPlay, myColor, 
           ),
         )}
 
+        {[...hintCells.values()].map((h) => {
+          const label = h.names.join(", ");
+          const w = Math.max(34, label.length * 11 + 10);
+          const lx = Math.min(Math.max(px(h.x), w / 2 + 2), SIZE_PX - w / 2 - 2);
+          const above = h.y > 1;
+          const ly = above ? px(h.y) - 30 : px(h.y) + 30;
+          return (
+            <g key={`h${h.x},${h.y}`} pointerEvents="none">
+              <circle
+                cx={px(h.x)}
+                cy={px(h.y)}
+                r={16}
+                fill={stoneFill(hintColor)}
+                opacity={0.4}
+                stroke={h.mine ? "#2563eb" : "#7c3aed"}
+                strokeWidth={2}
+                strokeDasharray="4 3"
+              />
+              <rect x={lx - w / 2} y={ly - 10} width={w} height={20} rx={10} fill="#7c3aed" opacity={0.75} />
+              <text x={lx} y={ly + 4} textAnchor="middle" fontSize={12} fontWeight={700} fill="#fff">
+                {label}
+              </text>
+            </g>
+          );
+        })}
+
         {lastMove && (
           <circle cx={px(lastMove.x)} cy={px(lastMove.y)} r={5} fill="#ef4444" />
         )}
@@ -119,7 +166,7 @@ export default function Board({ board, lastMove, winningLine, canPlay, myColor, 
             cx={px(ghost[0])}
             cy={px(ghost[1])}
             r={17}
-            fill={stoneFill(myColor ?? 1)}
+            fill={stoneFill(suggest ? hintColor : myColor ?? 1)}
             opacity={pending ? 0.75 : 0.45}
             stroke={pending ? "#ef4444" : "none"}
             strokeWidth={2}

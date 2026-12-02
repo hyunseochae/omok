@@ -60,11 +60,25 @@ function publicState(room) {
       color: p.color,
       connected: p.connected,
       isHost: p.clientId === room.hostId,
+      acceptHints: !!p.acceptHints,
     })),
   };
 }
 
-const broadcast = (room) => io.to(room.id).emit("room_update", publicState(room));
+// 관전자 추천: 선수는 "자기 차례 + 추천 받기 ON"일 때만 볼 수 있고, 관전자는 전부 볼 수 있음
+function hintsFor(room, m) {
+  if (room.status !== "playing") return [];
+  const isPlayer = room.players.some((p) => p.clientId === m.clientId);
+  if (isPlayer && !(m.color === room.turn && m.acceptHints)) return [];
+  return room.hints.map(({ x, y, senderId, nickname }) => ({ x, y, senderId, nickname }));
+}
+
+function broadcast(room) {
+  io.to(room.id).emit("room_update", publicState(room));
+  for (const m of [...room.players, ...room.spectators]) {
+    if (m.socketId && m.connected) io.to(m.socketId).emit("hints", hintsFor(room, m));
+  }
+}
 
 function system(room, text) {
   io.to(room.id).emit("message", { sender: "시스템", text, type: "system", ts: Date.now() });
@@ -98,6 +112,7 @@ function applyMove(room, x, y) {
   room.moves.push({ x, y, color });
   const line = checkWin(room.board, x, y);
   room.undoRequest = null;
+  room.hints = [];
   if (line) {
     room.status = "finished";
     room.winner = color;
@@ -125,6 +140,7 @@ function startGame(room) {
   room.winningLine = null;
   room.undoRequest = null;
   room.rematchVotes = new Set();
+  room.hints = [];
   room.status = "playing";
   armTimer(room);
 }
@@ -191,11 +207,12 @@ io.on("connection", (socket) => {
       rematchVotes: new Set(),
       players: [],
       spectators: [],
+      hints: [],
       timer: null,
       turnDeadline: null,
       cleanup: null,
     };
-    const player = { clientId, nickname: cleanNick(nickname), color: 1, connected: true };
+    const player = { clientId, nickname: cleanNick(nickname), color: 1, connected: true, acceptHints: false };
     room.players.push(player);
     rooms.set(id, room);
     attach(room, player);
@@ -212,7 +229,7 @@ io.on("connection", (socket) => {
       if (playerOf(room, clientId)) system(room, `${member.nickname}님이 다시 돌아왔어요.`);
     } else if (room.players.length < 2) {
       const color = room.players.some((p) => p.color === 1) ? 2 : 1;
-      member = { clientId, nickname: cleanNick(nickname), color, connected: true };
+      member = { clientId, nickname: cleanNick(nickname), color, connected: true, acceptHints: false };
       room.players.push(member);
       attach(room, member);
       system(room, `${member.nickname}님이 입장했어요.`);
@@ -280,6 +297,7 @@ io.on("connection", (socket) => {
         if (m.color === requester.color) break;
       }
       room.turn = requester.color;
+      room.hints = [];
       armTimer(room);
       system(room, "무르기 수락! 한 수 되돌렸어요.");
     } else {
@@ -313,6 +331,44 @@ io.on("connection", (socket) => {
       system(room, "재대결 시작! 흑/백이 바뀌었어요.");
     }
     broadcast(room);
+  });
+
+  // 선수: 관전자 추천 받기 스위치
+  socket.on("set_hints", ({ enabled } = {}) => {
+    const room = getRoom();
+    const p = me(room);
+    if (!room || !p) return;
+    p.acceptHints = !!enabled;
+    if (!p.acceptHints && p.color === room.turn) room.hints = [];
+    broadcast(room);
+  });
+
+  // 관전자: 지금 둘 차례인 선수에게 수 추천 (같은 칸을 다시 누르면 취소)
+  socket.on("suggest_move", ({ x, y } = {}) => {
+    const room = getRoom();
+    const s = room && ctx ? spectatorOf(room, ctx.clientId) : null;
+    if (!room || !s || room.status !== "playing") return;
+    const target = room.players.find((p) => p.color === room.turn);
+    if (!target?.acceptHints) return;
+    if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= SIZE || y >= SIZE) return;
+    if (room.board[y][x]) return;
+    const prev = room.hints.find((h) => h.senderId === s.clientId);
+    room.hints = room.hints.filter((h) => h.senderId !== s.clientId);
+    if (!(prev && prev.x === x && prev.y === y)) {
+      room.hints.push({ x, y, senderId: s.clientId, nickname: s.nickname });
+    }
+    broadcast(room);
+  });
+
+  // 관전자: 이모티콘 쏟아내기 (👍 👎)
+  socket.on("react", ({ emoji } = {}) => {
+    const room = getRoom();
+    const s = room && ctx ? spectatorOf(room, ctx.clientId) : null;
+    if (!room || !s || !["👍", "👎"].includes(emoji)) return;
+    const now = Date.now();
+    if (now - (s.lastReact ?? 0) < 250) return;
+    s.lastReact = now;
+    io.to(room.id).emit("reaction", { emoji, sender: s.nickname });
   });
 
   socket.on("send_message", ({ text, type, scope } = {}) => {
@@ -357,6 +413,7 @@ io.on("connection", (socket) => {
         clearTimer(room);
       }
       room.undoRequest = null;
+      room.hints = [];
       room.rematchVotes = new Set();
       room.players = room.players.filter((x) => x !== p);
       room.spectators.forEach((x) => { if (x.supports === cid) x.supports = null; });
@@ -365,7 +422,7 @@ io.on("connection", (socket) => {
       if (next) {
         room.spectators = room.spectators.filter((x) => x !== next);
         const color = room.players.some((x) => x.color === 1) ? 2 : 1;
-        room.players.push({ clientId: next.clientId, nickname: next.nickname, color, connected: true, socketId: next.socketId });
+        room.players.push({ clientId: next.clientId, nickname: next.nickname, color, connected: true, socketId: next.socketId, acceptHints: false });
         system(room, `${next.nickname}님이 빈 자리를 이어받아 선수가 됐어요!`);
       }
       if (!room.players.some((x) => x.clientId === room.hostId)) room.hostId = room.players[0]?.clientId ?? null;

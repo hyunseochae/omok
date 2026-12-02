@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import Lobby from "./components/Lobby";
 import Room from "./components/Room";
 import { getClientId, sfx, socket } from "./lib";
-import type { ChatMessage, RoomState } from "./types";
+import type { ChatMessage, Hint, RoomState } from "./types";
 
 const clientId = getClientId();
 const urlCode = (new URLSearchParams(location.search).get("room") ?? "").toUpperCase();
@@ -10,6 +10,7 @@ const urlCode = (new URLSearchParams(location.search).get("room") ?? "").toUpper
 export default function App() {
   const [room, setRoom] = useState<RoomState | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [hints, setHints] = useState<Hint[]>([]);
   const [error, setError] = useState("");
   const prev = useRef<RoomState | null>(null);
   const roomIdRef = useRef<string | null>(sessionStorage.getItem("omok.room"));
@@ -46,6 +47,7 @@ export default function App() {
       prev.current = r;
       setRoom(r);
     });
+    socket.on("hints", (h: Hint[]) => setHints(h));
     socket.on("message", (m: ChatMessage) => {
       if (m.type !== "system" && m.senderId !== clientId) sfx.ping();
       setMessages((ms) => [...ms.slice(-199), m]);
@@ -54,6 +56,7 @@ export default function App() {
       socket.off("connect", rejoin);
       socket.off("room_update");
       socket.off("message");
+      socket.off("hints");
     };
   }, []);
 
@@ -70,6 +73,7 @@ export default function App() {
       <Room
         room={room}
         messages={messages}
+        hints={hints}
         myId={clientId}
         onLeave={() => {
           roomIdRef.current = null;
@@ -77,6 +81,7 @@ export default function App() {
           prev.current = null;
           setRoom(null);
           setMessages([]);
+          setHints([]);
         }}
       />
     );
